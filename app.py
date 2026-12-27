@@ -1,12 +1,25 @@
+import io
+import re
 import streamlit as st
 import pandas as pd
+from docx import Document
+from docx.shared import Pt
 from google import genai
 from google.genai import types
 
-st.set_page_config(page_title="HoReCa Аналитик Отзывов", page_icon="☕", layout="wide")
+st.set_page_config(
+    page_title="HoReCa Pulse | ИИ-аудит отзывов",
+    page_icon="☕",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
-st.title("☕ ИИ-аудит отзывов из 2ГИС для HoReCa")
-st.markdown("Загрузите CSV из **Instant Data Scraper** или вставьте текст через **COPY ALL**, чтобы получить готовый отчет для владельца заведения.")
+st.markdown("""
+    <style>
+    .main-header {font-size: 2.2rem; font-weight: 700; margin-bottom: 0.2rem;}
+    .sub-header {color: #9e9e9e; font-size: 1.05rem; margin-bottom: 1.5rem;}
+    </style>
+""", unsafe_allow_html=True)
 
 if "GEMINI_API_KEY" not in st.secrets:
     st.error("Не найден GEMINI_API_KEY. Добавьте его в Advanced settings -> Secrets на Streamlit Cloud.")
@@ -14,11 +27,83 @@ if "GEMINI_API_KEY" not in st.secrets:
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
-place_name = st.text_input("Название заведения", placeholder="Например: Кофейня Collab")
+def create_docx(report_text: str) -> bytes:
+    doc = Document()
+    style = doc.styles['Normal']
+    style.font.name = 'Arial'
+    style.font.size = Pt(11)
+
+    for line in report_text.split('\n'):
+        clean_line = line.strip()
+        if not clean_line:
+            continue
+        if clean_line.startswith('# '):
+            doc.add_heading(clean_line[2:], level=1)
+        elif clean_line.startswith('### '):
+            doc.add_heading(clean_line[4:], level=2)
+        elif clean_line.startswith('## '):
+            doc.add_heading(clean_line[3:], level=2)
+        elif clean_line.startswith('- ') or clean_line.startswith('* '):
+            p = doc.add_paragraph(style='List Bullet')
+            parts = re.split(r'(\*\*.*?\*\*)', clean_line[2:])
+            for part in parts:
+                if part.startswith('**') and part.endswith('**'):
+                    run = p.add_run(part[2:-2])
+                    run.bold = True
+                else:
+                    p.add_run(part)
+        else:
+            p = doc.add_paragraph()
+            parts = re.split(r'(\*\*.*?\*\*)', clean_line)
+            for part in parts:
+                if part.startswith('**') and part.endswith('**'):
+                    run = p.add_run(part[2:-2])
+                    run.bold = True
+                else:
+                    p.add_run(part)
+
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    buffer.seek(0)
+    return buffer.getvalue()
+
+# --- БОКОВАЯ ПАНЕЛЬ НАСТРОЕК ---
+with st.sidebar:
+    st.header("⚙️ Параметры аудита")
+    business_type = st.selectbox(
+        "Формат заведения",
+        ["Кофейня / Пекарня", "Ресторан / Кафе", "Отель / Бутик-отель", "Бар / Лаунж"]
+    )
+    audit_focus = st.selectbox(
+        "Главный акцент проверки",
+        [
+            "Комплексный аудит (всё сразу)",
+            "Сервис, бариста и работа персонала",
+            "Качество напитков, кухни и порций",
+            "Скорость отдачи, чистота и атмосфера"
+        ]
+    )
+    report_lang = st.radio(
+        "Язык готового отчета",
+        ["Русский", "Казахский", "Английский"]
+    )
+    st.divider()
+    st.caption("💡 Совет: выгружайте от 50 до 200 свежих отзывов из 2ГИС для максимальной точности выводов.")
+
+# --- ОСНОВНОЙ ЭКРАН ---
+st.markdown('<div class="main-header">☕ HoReCa Pulse: ИИ-аудит репутации</div>', unsafe_allow_html=True)
+st.markdown('<div class="sub-header">Превращаем сырые отзывы из 2ГИС в управленческие решения и точки роста выручки</div>', unsafe_allow_html=True)
+
+col_input1, col_input2 = st.columns([2, 1])
+with col_input1:
+    place_name = st.text_input("Название заведения", placeholder="Например: Кофейня Collab")
+with col_input2:
+    city_name = st.text_input("Город / Локация", value="Алматы")
 
 tab1, tab2 = st.tabs(["📁 Загрузить CSV / Excel файл", "📋 Вставить скопированный текст (COPY ALL)"])
 
 raw_reviews_text = ""
+reviews_count = 0
 
 with tab1:
     uploaded_file = st.file_uploader("Выберите файл из Instant Data Scraper", type=["csv", "xlsx"])
@@ -34,9 +119,10 @@ with tab1:
                 if not df[col].astype(str).str.contains("http|d-assets|cachizer", case=False, na=False).any()
             ]
             df_clean = df[clean_cols].dropna(how="all")
+            reviews_count = len(df_clean)
             
-            st.caption(f"Загружено строк: {len(df_clean)}. Предпросмотр очищенных данных:")
-            st.dataframe(df_clean.head(5), use_container_width=True)
+            with st.expander(f"👀 Посмотреть очищенную таблицу ({reviews_count} строк)", expanded=False):
+                st.dataframe(df_clean.head(10), use_container_width=True)
             
             rows_list = []
             for _, row in df_clean.iterrows():
@@ -50,71 +136,85 @@ with tab1:
 with tab2:
     pasted_text = st.text_area(
         "Вставьте данные сюда (Ctrl + V)", 
-        height=220, 
+        height=200, 
         placeholder="Нажмите COPY ALL в Instant Data Scraper и вставьте сюда..."
     )
     if pasted_text.strip():
         raw_reviews_text = pasted_text.strip()
+        reviews_count = len(raw_reviews_text.split("\n"))
 
-SYSTEM_PROMPT = """
-Ты — ведущий операционный аудитор и консультант в сфере HoReCa (кофейни, рестораны, отели).
-Тебе передают сырую выгрузку отзывов гостей из 2ГИС (в данных могут встречаться имена гостей, даты, оценки, тексты отзывов и официальные ответы заведения; игнорируй технический мусор интерфейса вроде кнопок "Полезно" или "Подробнее").
+SYSTEM_PROMPT = f"""
+Ты — жесткий, прагматичный операционный директор (COO) и аудитор качества в сфере HoReCa (специализация: {business_type}).
+Язык ответа: строго {report_lang}.
+Главный фокус текущего аудита: {audit_focus}.
 
-Твоя задача — составить четкий, практичный аналитический отчет для владельца или управляющего заведения. Пиши живым деловым языком, без воды, опираясь строго на факты из отзывов.
+Правила анализа:
+1. Игнорируй технический мусор выгрузки 2ГИС (кнопки "Полезно", "Отзыв подтвержден", счетчики просмотров).
+2. Никакой «воды», общих фраз и банальностей вроде «нужно улучшить сервис». Пиши фактами, цифрами и конкретными действиями.
+3. Опирайся исключительно на предоставленные отзывы. Если о чем-то в отзывах не написано — не выдумывай.
 
-Структура отчета (используй Markdown):
+Строгая структура отчета (Markdown):
 
-### 1. Общая картина и настроение гостей
-- Примерное соотношение позитива, нейтральных оценок и негатива.
-- Главный вывод в 2–3 предложениях: за что заведение любят и почему уходят недовольными.
+### 1. Сводка и индекс лояльности
+- **Оценка ситуации:** 2 четких предложения — в чем главная суперсила заведения и какая главная дыра прямо сейчас.
+- **Распределение настроений:** примерный % восторженных, нейтральных и негативных отзывов в этой выборке.
 
-### 2. Топ-5 «узких мест» и повторяющихся жалоб (Точки потери выручки)
-Выдели до 5 конкретных проблем (например: долгая отдача, температура кофе, грубость на кассе, сухие десерты, грязь в зале). Для каждой проблемы укажи:
-- **Суть проблемы** и как часто она встречается.
-- **Короткая цитата** из реального отзыва для доказательства.
+### 2. Топ-5 конкретных «узких мест» (Где бизнес теряет деньги)
+Выдели до 5 реальных повторяющихся проблем (с учетом фокуса: {audit_focus}). Для каждого пункта строго:
+- **Проблема и масштаб:** что именно не так и как часто упоминается (например: «Упомянуто в ~12% отзывов»).
+- **Факт (цитата):** короткая точная выдержка из отзыва гостя.
+- **Цена ошибки:** как это бьет по повторным визитам или среднему чеку.
 
-### 3. Топ-3 сильные стороны (На чем строится лояльность)
-- Что гости хвалят чаще всего и что нужно масштабировать в маркетинге.
+### 3. Топ-3 точки опоры (Что продавать в маркетинге)
+- Конкретные позиции меню, детали интерьера или фишки сервиса, за которыми гости возвращаются.
 
-### 4. Аудит работы с отзывами (Реакция заведения)
-- Отвечает ли заведение на негатив? Насколько ответы живые или это сухие шаблоны?
+### 4. Аудит обратной связи (Как отвечает заведение)
+- Отвечает ли администрация на негатив? Это живое решение проблемы или формальная отписка «Приходите еще»?
 
-### 5. План действий на ближайшие 7 дней (Быстрые победы)
-- Дай 3 конкретных, недорогих управленческих шага, которые закроют главные жалобы уже на этой неделе.
+### 5. План «Быстрых побед» на 7 дней (Чек-лист для управляющего)
+- 3 конкретных операционных действия без больших затрат, которые можно внедрить уже завтра (например: поменять скрипт бариста, пересмотреть граммовку блюда, ввести чек-лист уборки).
 
-### 6. Готовые шаблоны ответов на сложные отзывы
-- Напиши 2 примера человечных, нешаблонных ответов на самые острые жалобы из этой выгрузки, чтобы вернуть недовольных гостей.
+### 6. Готовые ответы на 2 самых острых негативных отзыва
+- Напиши 2 сильных, человечных ответа от лица управляющего на реальные жалобы из этой выгрузки (без канцеляризмов, с признанием факта и мягким приглашением вернуться).
 """
 
-if st.button("🚀 Сгенерировать отчет для владельца", type="primary", use_container_width=True):
+if st.button("🚀 Сформировать управленческий аудит", type="primary", use_container_width=True):
     if not raw_reviews_text:
         st.warning("Сначала загрузите CSV-файл или вставьте текст отзывов.")
     else:
-        title = place_name.strip() if place_name.strip() else "Заведение (без названия)"
-        with st.spinner("Анализирую отзывы и формирую управленческие выводы..."):
+        title = place_name.strip() if place_name.strip() else "Заведение"
+        with st.spinner("Провожу операционный аудит отзывов..."):
             try:
-                user_message = f"Заведение: {title}\n\nВыгрузка отзывов:\n{raw_reviews_text[:150000]}"
+                user_message = f"Заведение: {title} (Город: {city_name})\nФормат: {business_type}\n\nВыгрузка отзывов:\n{raw_reviews_text[:150000]}"
                 response = client.models.generate_content(
                     model="gemini-3.5-flash-lite",
                     contents=user_message,
                     config=types.GenerateContentConfig(
                         system_instruction=SYSTEM_PROMPT,
-                        temperature=0.4,
+                        temperature=0.2,
                     ),
                 )
                 
-                report_md = f"# Аудит репутации и клиентского опыта: {title}\n\n{response.text}"
+                st.success("Аудит успешно сформирован!")
                 
-                st.success("Отчет готов!")
-                st.markdown("---")
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Объект проверки", title)
+                m2.metric("Обработано записей", f"~{reviews_count}")
+                m3.metric("Фокус аудита", audit_focus.split("(")[0].strip())
+                
+                st.divider()
+                report_md = f"# Операционный аудит репутации: {title} ({city_name})\n\n{response.text}"
                 st.markdown(report_md)
-                st.markdown("---")
+                st.divider()
+                
+                docx_bytes = create_docx(report_md)
                 
                 st.download_button(
-                    label="📥 Скачать готовый отчет (.md)",
-                    data=report_md,
-                    file_name=f"audit_{title.replace(' ', '_')}.md",
-                    mime="text/markdown",
+                    label="📥 Скачать красивый отчет в Word (.docx)",
+                    data=docx_bytes,
+                    file_name=f"Audit_{title.replace(' ', '_')}.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    use_container_width=True
                 )
             except Exception as e:
                 st.error(f"Ошибка при обращении к Gemini API: {e}")
