@@ -95,7 +95,7 @@ if st.button("🚀 Сгенерировать отчет для владельц
             try:
                 user_message = f"Заведение: {title}\n\nВыгрузка отзывов:\n{raw_reviews_text[:150000]}"
                 response = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",",
+                    model="gemini-3.5-flash-lite",
                     contents=user_message,
                     config=types.GenerateContentConfig(
                         system_instruction=SYSTEM_PROMPT,
