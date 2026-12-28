@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HoReCa Pulse | Аудит 2ГИС</title>
+    <script src="https://tailwindcss.com"></script>
+    <script src="https://jsdelivr.net"></script>
+    <style>
+        #output h1, #output h2, #output h3 { color: #f59e0b; font-weight: 700; margin-top: 1.2rem; margin-bottom: 0.5rem; }
+        #output h3 { font-size: 1.1rem; }
+        #output ul { list-style-type: disc; padding-left: 1.25rem; margin-bottom: 0.75rem; }
+        #output li { margin-bottom: 0.35rem; color: #e4e4e7; }
+        #output p { margin-bottom: 0.75rem; color: #d4d4d8; }
+        #output strong { color: #ffffff; }
+    </style>
+</head>
+<body class="bg-zinc-950 text-zinc-100 min-h-screen p-4 md:p-8 font-sans">
+    <div class="max-w-3xl mx-auto">
+        <h1 class="text-2xl md:text-3xl font-bold text-amber-500 mb-1">☕ HoReCa Pulse</h1>
+        <p class="text-zinc-400 text-sm mb-6">Мобильный ИИ-аудит отзывов из 2ГИС</p>
+
+        <div class="space-y-4 bg-zinc-900 p-4 rounded-xl border border-zinc-800">
+            <div>
+                <label class="block text-xs text-zinc-400 mb-1">API Ключ Gemini (сохранится только в памяти вашего телефона)</label>
+                <input id="apiKey" type="password" placeholder="AIzaSy..." class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-sm text-zinc-100 focus:outline-none focus:border-amber-500">
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-xs text-zinc-400 mb-1">Название заведения</label>
+                    <input id="placeName" type="text" placeholder="Кофейня Collab" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-sm text-zinc-100 focus:outline-none focus:border-amber-500">
+                </div>
+                <div>
+                    <label class="block text-xs text-zinc-400 mb-1">Язык отчета</label>
+                    <select id="lang" class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-sm text-zinc-100 focus:outline-none focus:border-amber-500">
+                        <option value="Русский">Русский</option>
+                        <option value="Казахский">Қазақша (Казахский)</option>
+                        <option value="Английский">English</option>
+                    </select>
+                </div>
+            </div>
+
+            <div>
+                <label class="block text-xs text-zinc-400 mb-1">Отзывы (загрузите CSV или вставьте текст)</label>
+                <input id="csvFile" type="file" accept=".csv,.txt" class="block w-full text-xs text-zinc-400 mb-2 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-zinc-800 file:text-zinc-200">
+                <textarea id="reviews" rows="5" placeholder="Вставьте скопированные отзывы из 2ГИС..." class="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-sm text-zinc-100 focus:outline-none focus:border-amber-500"></textarea>
+            </div>
+
+            <button onclick="runAudit()" id="btn" class="w-full bg-amber-600 hover:bg-amber-500 text-white font-semibold py-3 rounded-lg transition cursor-pointer">
+                🚀 Сформировать отчет
+            </button>
+        </div>
+
+        <div id="resultBox" class="hidden mt-6 bg-zinc-900 p-5 rounded-xl border border-zinc-800">
+            <div class="flex justify-between items-center mb-4 pb-3 border-b border-zinc-800">
+                <span class="text-sm font-semibold text-amber-500">Готовый аудит</span>
+                <button onclick="downloadDoc()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium px-3 py-1.5 rounded-lg cursor-pointer">
+                    📥 Скачать (.doc)
+                </button>
+            </div>
+            <div id="output" class="text-sm leading-relaxed"></div>
+        </div>
+    </div>
+
+    <script>
+        document.getElementById('apiKey').value = localStorage.getItem('gemini_key') || '';
+        
+        document.getElementById('csvFile').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(evt) {
+                const cleaned = evt.target.result.split('\n')
+                    .map(line => line.replace(/https?:\/\/[^\s,"]+/g, ''))
+                    .join('\n');
+                document.getElementById('reviews').value = cleaned;
+            };
+            reader.readAsText(file);
+        });
+
+        let lastReportHtml = "";
+
+        async function runAudit() {
+            const key = document.getElementById('apiKey').value.trim();
+            const place = document.getElementById('placeName').value.trim() || "Заведение";
+            const lang = document.getElementById('lang').value;
+            const reviews = document.getElementById('reviews').value.trim();
+            const btn = document.getElementById('btn');
+
+            if (!key || !reviews) {
+                alert("Укажите API-ключ и добавьте отзывы!");
+                return;
+            }
+            localStorage.setItem('gemini_key', key);
+
+            btn.disabled = true;
+            btn.innerText = "⏳ Анализирую отзывы...";
+
+            const langPrompt = lang === "Казахский" 
+                ? "Есептің барлық мәтінін, тақырыптарын және қорытындыларын ТЕК ҚАЗАҚ ТІЛІНДЕ жаз." 
+                : `Пиши весь отчет строго на языке: ${lang}.`;
+
+            const prompt = `Ты — операционный аудитор HoReCa. ${langPrompt}
+Проанализируй отзывы из 2ГИС для заведения "${place}" (игнорируй кнопки интерфейса 2ГИС).
+Выдай четкий, фактологический отчет без воды по структуре:
+### 1. Сводка и индекс лояльности (% позитива/негатива)
+### 2. Топ-5 узких мест (проблема, частота упоминаний, короткая цитата гостя)
+### 3. Топ-3 сильные стороны заведения
+### 4. Аудит обратной связи (как заведение отвечает на отзывы)
+### 5. План действий на 7 дней (3 конкретных шага)
+### 6. 2 готовых человечных ответа на острые жалобы
+
+Отзывы:\n${reviews.slice(0, 120000)}`;
+
+            try {
+                const url = `https://googleapis.com{encodeURIComponent(key)}`;
+                const res = await fetch(url, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: prompt }] }],
+                        generationConfig: { temperature: 0.2 }
+                    })
+                });
+                const data = await res.json();
+                if (data.error) throw new Error(data.error.message);
+
+                const text = data.candidates[0].content.parts[0].text;
+                lastReportHtml = marked.parse(text);
+                document.getElementById('output').innerHTML = lastReportHtml;
+                document.getElementById('resultBox').classList.remove('hidden');
+            } catch (err) {
+                alert("Ошибка: " + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "🚀 Сформировать отчет";
+            }
+        }
+
+        function downloadDoc() {
+            const place = document.getElementById('placeName').value.trim() || "Audit";
+            const header = "<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://w3.org'><head><meta charset='utf-8'></head><body>";
+            const footer = "</body></html>";
+            const sourceHTML = header + lastReportHtml + footer;
+            const blob = new Blob(['\ufeff', sourceHTML], { type: 'application/msword' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `Audit_${place}.doc`;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+    </script>
+</body>
+</html>
